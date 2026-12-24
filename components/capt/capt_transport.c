@@ -95,7 +95,24 @@ void capt_sendrecv(uint16_t cmd, const void *buf, size_t n, void *reply, size_t 
 {
     capt_send(cmd, buf, n);
     uint8_t *p = current->buffer;
-    read_exact(p, 6);
+
+    // Riêng lệnh 0xe0ba (GetPrinterInfo) trên một số máy Canon LBP 2900:
+    // Giảm timeout chờ xuống 2 giây; nếu máy in không trả lời (rx=0) thì bỏ qua thay vì hủy job.
+    if (cmd == 0xe0ba) {
+        int got = current->io.read(current->io.ctx, p, 6, 2000);
+        if (got <= 0) {
+            capt_log("WARNING: CAPT cmd=0x%04x timeout/rx=0, bo qua de tiep tuc in\n", cmd);
+            if (reply_size) *reply_size = 0;
+            return;
+        }
+        current->rx_bytes += got;
+        if (got < 6) {
+            read_exact(p + got, 6 - got);
+        }
+    } else {
+        read_exact(p, 6);
+    }
+
     size_t total = p[2] | (size_t)p[3] << 8;
     if ((p[0] | (uint16_t)p[1] << 8) != cmd || total < 6)
         capt_fail("Invalid CAPT reply header");
