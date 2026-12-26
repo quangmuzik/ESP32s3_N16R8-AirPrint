@@ -106,10 +106,33 @@
   const sheets = $derived(selected ? nupSheets(selected, nup) : []);
   const totalSheets = $derived(sheets.length * copies);
 
+  const liveEngineText = $derived.by(() => {
+    const es = p?.engineState;
+    const done = p?.pageDone ?? 0;
+    const total = p?.pageTotal ?? 0;
+    const en = i18n.lang === 'en';
+    if (es === 'paper_out') return en ? 'Out of paper — reload tray and press the printer button' : 'Hết giấy — nạp thêm giấy rồi bấm nút giấy trên Canon';
+    if (es === 'jam') return en ? 'Paper jam — check tray and rear door' : 'Kẹt giấy — kiểm tra khay nạp và cửa sau máy in';
+    if (es === 'door_open') return en ? 'Printer cover is open' : 'Nắp máy in đang mở';
+    if (es === 'no_cartridge') return en ? 'Toner cartridge missing or error' : 'Chưa lắp hộp mực hoặc hộp mực lỗi';
+    if (es === 'finishing') return total > 0
+      ? (en ? `Ejecting last sheet (${done}/${total})…` : `Đang đẩy trang cuối & giải phóng máy (${done}/${total})…`)
+      : (en ? 'Finishing & releasing printer…' : 'Đang hoàn tất & giải phóng máy in…');
+    if (es === 'printing') return total > 0
+      ? (en ? `Printing page ${Math.min(total, done + 1)} / ${total}…` : `Đang in trang ${Math.min(total, done + 1)} / ${total}…`)
+      : (en ? 'Printer is feeding paper…' : 'Máy in đang kéo giấy in…');
+    if (es === 'preparing') return en ? 'Sending & waiting for printer to receive job…' : 'Đang truyền & chờ máy in nhận lệnh…';
+    if (es === 'error') return en ? 'Printer error — check logs or restart printer' : 'Máy in gặp lỗi — xem nhật ký hoặc khởi động lại';
+    return '';
+  });
+
   const blocker = $derived.by(() => {
     void i18n.lang;
     if (!device.online) return t('blkOffline');
     if (!p?.connected) return t('blkNoUsb');
+    if (p.engineState === 'paper_out' || p.engineState === 'jam' || p.engineState === 'door_open' || p.engineState === 'no_cartridge' || p.engineState === 'finishing') {
+      return liveEngineText;
+    }
     if ((p.jobLimit ?? 1) > 1) {
       if ((p.jobCount ?? 0) >= (p.jobLimit ?? 1)) return t('blkQueueFull');
     } else if (p.state === 'processing') {
@@ -265,7 +288,7 @@
                 frac = f;
                 if (f >= 1) {
                   phase = 'finish';
-                  detail = `${prefix}Đang hoàn tất trang cuối…`;
+                  detail = `${prefix}Đang truyền & chờ máy in nhận lệnh…`;
                 }
               },
               signal,
@@ -354,7 +377,7 @@
     <div class="opts">
       {#if phase !== 'setup'}
         <div class="progress card card-pad">
-          <div class="row"><LoaderCircle size={18} class="spin" /><b>{detail}</b></div>
+          <div class="row"><LoaderCircle size={18} class="spin" /><b>{phase === 'finish' && liveEngineText ? liveEngineText : detail}</b></div>
           <div class="bar"><div style:width={`${Math.max(2, frac * 100)}%`}></div></div>
           <p class="small muted">
             {#if phase === 'render'}
