@@ -37,6 +37,9 @@ typedef struct {
     void (*paper_out)(void *ctx, bool waiting);
     bool (*canceled)(void *ctx);
     void (*restart_required)(void *ctx, bool required);
+    // optional: live engine state ("preparing", "printing", "finishing",
+    // "paper_out", "jam", "door_open", "no_cartridge", "error", "idle")
+    void (*status_update)(void *ctx, const char *stage, int page_done, int page_total);
     void *ctx;
 } printer_io_t;
 

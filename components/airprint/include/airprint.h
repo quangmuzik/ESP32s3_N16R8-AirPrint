@@ -76,6 +76,8 @@ void airprint_printer_reconnected(void);
 bool airprint_printer_restart_required(void);
 // For a local test-page job while it owns the USB printer.
 void airprint_set_restart_required(bool required);
+// Live mechanical state & page progress pushed to Web UI /events.
+void airprint_set_live_state(const char *stage, int page_done, int page_total);
 
 // --- responses from http_handler
 // A complete response; extra_headers are full "Name: value\r\n" lines or NULL.
