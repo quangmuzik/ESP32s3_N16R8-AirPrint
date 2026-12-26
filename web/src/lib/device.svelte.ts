@@ -27,6 +27,9 @@ export interface PrinterState {
   model: string;
   connected: boolean;
   state: 'idle' | 'processing' | 'stopped';
+  engineState?: 'idle' | 'preparing' | 'printing' | 'finishing' | 'paper_out' | 'jam' | 'door_open' | 'no_cartridge' | 'error';
+  pageDone?: number;
+  pageTotal?: number;
   message: string;
   reasons: string[];
   supplies: Supply[];
