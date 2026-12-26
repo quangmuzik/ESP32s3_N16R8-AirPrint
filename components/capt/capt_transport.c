@@ -31,7 +31,7 @@ void capt_paper_out(bool waiting)
 }
 void capt_restart_required(bool required)
 {
-    if (current->io.restart_required)
+    if (current && current->io.restart_required)
         current->io.restart_required(current->io.ctx, required);
 }
 _Noreturn void capt_fail(const char *message)
@@ -79,6 +79,8 @@ static void send_buffer(void)
 }
 static void add(uint16_t cmd, const void *buf, size_t n)
 {
+    if (!current || !current->buffer)
+        capt_fail("CAPT transport buffer unavailable");
     if (n > 65531 || current->used + n + 4 > 65535 || (n && !buf))
         capt_fail("CAPT command too large");
     uint8_t *p = current->buffer + current->used;
