@@ -338,7 +338,9 @@ static void lbp3000_job_prologue(struct printer_state_s *state)
 
 	job = capt_reserve_unit(state);
 
-	capt_sendrecv(CAPT_SET_POWER_DOWN, lbp6000_job_init, ARRAY_SIZE(lbp6000_job_init), NULL, 0);
+	/* Skip CAPT_SET_POWER_DOWN (0xe0ba) on LBP2900/3000: LBP2900 does not reply
+	 * and times out after 15 s on bulk IN endpoint 0x82. */
+	capt_log("INFO: CAPT: skipping SET_POWER_DOWN (0xe0ba) for LBP2900/3000\n");
 	status = lbp2900_get_status(state->ops);
 	if (FLAG(status, CAPT_FL_NOTREADY)) {
 		for (int i = 0; i < 50; i++) {
