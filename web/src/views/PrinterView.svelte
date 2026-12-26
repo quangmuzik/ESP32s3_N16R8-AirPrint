@@ -69,6 +69,19 @@
     if (!p) return { text: t('stNotReady'), tone: 'err' };
     if (p.reasons.some((r) => r.endsWith('-error'))) return { text: p.message, tone: 'err' };
     if (!p.connected) return { text: t('stNoPrinter'), tone: 'warn' };
+    if (p.engineState === 'paper_out') return { text: i18n.lang === 'en' ? 'Out of paper' : 'Hết giấy', tone: 'err' };
+    if (p.engineState === 'jam') return { text: i18n.lang === 'en' ? 'Paper jam' : 'Kẹt giấy', tone: 'err' };
+    if (p.engineState === 'door_open') return { text: i18n.lang === 'en' ? 'Cover open' : 'Mở nắp', tone: 'err' };
+    if (p.engineState === 'no_cartridge') return { text: i18n.lang === 'en' ? 'No cartridge' : 'Thiếu hộp mực', tone: 'err' };
+    if (p.engineState === 'finishing') {
+      const done = p.pageDone ?? 0, total = p.pageTotal ?? 0;
+      return { text: total > 0 ? (i18n.lang === 'en' ? `Finishing ${done}/${total}` : `Đang hoàn tất ${done}/${total}`) : (i18n.lang === 'en' ? 'Finishing…' : 'Đang hoàn tất…'), tone: 'busy' };
+    }
+    if (p.engineState === 'preparing') return { text: i18n.lang === 'en' ? 'Sending to printer…' : 'Đang chờ máy in nhận lệnh…', tone: 'busy' };
+    if (p.engineState === 'printing') {
+      const done = p.pageDone ?? 0, total = p.pageTotal ?? 0;
+      return { text: total > 0 ? (i18n.lang === 'en' ? `Printing ${Math.min(total, done + 1)}/${total}` : `Đang in ${Math.min(total, done + 1)}/${total}`) : t('stPrinting'), tone: 'busy' };
+    }
     if (p.state === 'processing') return { text: t('stPrinting'), tone: 'busy' };
     if (device.scan?.state === 'scanning') return { text: t('stScanning'), tone: 'busy' };
     return { text: t('stReady'), tone: 'ok' };
