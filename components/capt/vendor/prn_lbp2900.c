@@ -321,19 +321,32 @@ static void lbp3000_job_prologue(struct printer_state_s *state)
 	capt_log("INFO: CAPT: pre-job status Basic=0x%04x Aux=0x%02x Cnt=0x%02x Pap=0x%02x Eng=0x%04x\n",
 		status->status[0], status->aux, status->xstat_cnt, status->xstat_pap, status->xstat_eng);
 
-	/* Wait for any previous print cycle (paper delivery / printer busy / motor)
-	 * to finish cleanly before reserving the next job. */
-	for (int i = 0; i < 150; i++) {
+	/* Wait briefly (max 3 s) if the printer is genuinely finishing a cycle.
+	 * On Canon LBP2900, Aux=0x04 can stay latched after the previous job;
+	 * clear it cleanly with DiscardData/ClearMisPrint/ClearError instead of
+	 * wasting 30 s polling. */
+	for (int i = 0; i < 15; i++) {
 		if (!capt_status_is_engine_busy(status) && !FLAG(status, CAPT_FL_NEED_INPUT_STATUS))
 			break;
-		if ((i % 20) == 0) {
-			capt_log("INFO: CAPT: waiting for printer idle (Basic=0x%04x Aux=0x%02x Eng=0x%04x)\n",
+		if (i == 0) {
+			capt_log("INFO: CAPT: waiting briefly for printer idle (Basic=0x%04x Aux=0x%02x Eng=0x%04x)\n",
 				status->status[0], status->aux, status->xstat_eng);
 		}
 		if (FLAG(status, CAPT_FL_NEED_INPUT_STATUS))
 			capt_sendrecv(CAPT_GET_INPUT_STATUS, NULL, 0, NULL, 0);
 		usleep(200000);
 		status = capt_get_xstatus_only();
+	}
+	if (status->aux & (CAPT_AUX_PAPER_DELIVERY | CAPT_AUX_PRINTER_BUSY)) {
+		capt_log("INFO: CAPT: clearing latched Aux=0x%02x before ReserveUnit\n", status->aux);
+		if (!FLAG(status, CAPT_FL_OFFLINE))
+			capt_sendrecv(CAPT_GO_OFFLINE, lbp3000_job_init, ARRAY_SIZE(lbp3000_job_init), NULL, 0);
+		capt_sendrecv(CAPT_CLEAR_ERROR, NULL, 0, NULL, 0);
+		capt_sendrecv(CAPT_DISCARD_DATA, NULL, 0, NULL, 0);
+		capt_sendrecv(CAPT_CLEAR_MIS_PRINT, NULL, 0, NULL, 0);
+		status = capt_get_xstatus_only();
+		capt_log("INFO: CAPT: post-clear status Basic=0x%04x Aux=0x%02x Eng=0x%04x\n",
+			status->status[0], status->aux, status->xstat_eng);
 	}
 
 	job = capt_reserve_unit(state);
@@ -891,11 +904,10 @@ static void lbp2900_job_epilogue(struct printer_state_s *state)
         bool delivering = (status->aux & CAPT_AUX_PAPER_DELIVERY) != 0;
         if (status->page_completed >= final_page) {
             /* On Canon LBP2900, aux=0x04 (PAPER_DELIVERY) can remain latched
-             * after all pages are already completed until ReleaseUnit runs.
-             * Wait at most 4 s (40 * 100 ms) for aux to clear naturally, then
-             * proceed cleanly to ClearError/DiscardData/GoOffline/ReleaseUnit
-             * instead of hanging for the 120 s deadline. */
-            if (!delivering || ++post_done_polls >= 40) {
+             * after all pages are already completed. Wait at most 1.5 s
+             * (15 * 100 ms), then run full ClearError/DiscardData/ClearMisPrint/
+             * GoOffline/ReleaseUnit so the next job starts with Aux=0x00. */
+            if (!delivering || ++post_done_polls >= 15) {
                 capt_log("INFO: CAPT: job=%u drain done printed=%u target=%u Basic=0x%04x Aux=0x%02x Eng=0x%04x (waited=%u ms)\n",
                          job, status->page_completed, final_page,
                          status->status[0], status->aux, status->xstat_eng, post_done_polls * 100);
@@ -920,9 +932,11 @@ static void lbp2900_job_epilogue(struct printer_state_s *state)
                      job, status->page_completed, final_page, status->aux);
         usleep(100000);
     }
-    /* Never discard/clear while the last page is still being delivered. */
+    /* Clear full session state (including ClearMisPrint, matching abort_session)
+     * so Canon LBP2900 resets Aux=0x04 -> 0x00 before the next job. */
     capt_sendrecv(CAPT_CLEAR_ERROR, NULL, 0, NULL, 0);
     capt_sendrecv(CAPT_DISCARD_DATA, NULL, 0, NULL, 0);
+    capt_sendrecv(CAPT_CLEAR_MIS_PRINT, NULL, 0, NULL, 0);
     capt_get_xstatus_only();
     capt_sendrecv(CAPT_GO_OFFLINE, jbuf, sizeof(jbuf), NULL, 0);
     if (!capt_release_unit(job)) capt_fail("CAPT job ownership was not released");
