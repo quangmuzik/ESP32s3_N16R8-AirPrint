@@ -316,6 +316,7 @@ static void lbp3000_job_prologue(struct printer_state_s *state)
 
 	capt_get_printer_info(state);
 	//sleep(1);
+	capt_status_update("preparing", 0, 0);
 	capt_init_status();
 	status = capt_get_xstatus_only();
 	capt_log("INFO: CAPT: pre-job status Basic=0x%04x Aux=0x%02x Cnt=0x%02x Pap=0x%02x Eng=0x%04x\n",
@@ -782,6 +783,7 @@ static bool lbp2900_page_epilogue(struct printer_state_s *state, const struct pa
 		/* Send StartPrint immediately — no CMD_BUSY wait needed. */
 		uint8_t buf[2] = { LO(pipage), HI(pipage) };
 		capt_sendrecv(CAPT_START_PRINT, buf, 2, NULL, 0);
+		capt_status_update("printing", (int)status->page_completed, (int)pipage);
 	}
 
 	/* SetJobInfo2(flag=6) at job end is now sent once in lbp2900_job_epilogue,
@@ -818,8 +820,10 @@ static bool lbp2900_page_epilogue(struct printer_state_s *state, const struct pa
 				 * Track pages printed before the error for reprint logic.
 				 * Page counters will reset to 0 after GoOnline in recovery.
 				 */
+				capt_status_update("paper_out", (int)status->page_completed, (int)pipage);
 				state->pages_printed_before_error = (int)status->page_completed;
 				lbp3000_oop_recovery(state);
+				capt_status_update("preparing", (int)state->pages_printed_before_error, (int)pipage);
 				/*
 				 * After recovery the printer's Start/Printing/Printed counters
 				 * have been reset to 0 by GoOnline.  Record the offset so that
@@ -842,6 +846,8 @@ static bool lbp2900_page_epilogue(struct printer_state_s *state, const struct pa
 		bool media_fault = FLAG(status, CAPT_FL_NOPAPER2) || FLAG(status, CAPT_FL_NOTREADY) ||
 			FLAG(status, CAPT_FL_OFFLINE);
 		bool engine_busy = FLAG(status, CAPT_FL_PRINTING) || FLAG(status, CAPT_FL_PROCESSING1);
+		if (FLAG(status, CAPT_FL_PRINTING) || status->page_printing >= pipage)
+			capt_status_update("printing", (int)status->page_completed, (int)pipage);
 		if (status->page_printing >= pipage &&
 		    (!media_fault || engine_busy || status->page_completed >= pipage))
 			return true;
@@ -857,14 +863,19 @@ static bool lbp2900_page_epilogue(struct printer_state_s *state, const struct pa
 		if (FLAG(status, CAPT_FL_ERROR) ||
 		    FLAG(status, CAPT_FL_NOTREADY) || FLAG(status, CAPT_FL_OFFLINE)) {
 			status = capt_get_xstatus_only();
-			uint16_t eng = status->xstat_eng & (CAPT_ENG_JAM | CAPT_ENG_DOOR_OPEN);
+			uint16_t eng = status->xstat_eng & (CAPT_ENG_JAM | CAPT_ENG_DOOR_OPEN | CAPT_ENG_NO_CARTRIDGE);
 			if (eng) {
 				usleep(100000);
 				status = capt_get_xstatus_only();
 				uint16_t confirmed = status->xstat_eng & eng;
 				if (confirmed) {
-					const char *reason = (confirmed & CAPT_ENG_JAM)
-						? "paper jam" : "door open";
+					const char *stage = (confirmed & CAPT_ENG_JAM) ? "jam"
+						: (confirmed & CAPT_ENG_DOOR_OPEN) ? "door_open"
+						: "no_cartridge";
+					const char *reason = (confirmed & CAPT_ENG_JAM) ? "paper jam"
+						: (confirmed & CAPT_ENG_DOOR_OPEN) ? "door open"
+						: "no cartridge";
+					capt_status_update(stage, (int)status->page_completed, (int)pipage);
 					capt_log("ERROR: CAPT: confirmed printer fault: %s (Eng=0x%04x, Bas=0x%04x)\n",
 						reason, status->xstat_eng, status->status[0]);
 					capt_fail("CAPT printer error");
@@ -901,6 +912,7 @@ static void lbp2900_job_epilogue(struct printer_state_s *state)
     /* Use one complete Linux termination sequence, rather than Windows
      * ReleaseUnit followed by an unreachable Linux cleanup tail. Protocol
      * info/lbp3000-protocol.md sections 2.7, 2.8 and 3.1.2. */
+    capt_status_update("finishing", 0, (int)final_page);
     capt_get_xstatus_only();
     send_job_start(CAPT_JOBFLAG_END_LIN);
     unsigned polls = 0, idle_polls = 0, completed = 0, post_done_polls = 0;
@@ -925,7 +937,10 @@ static void lbp2900_job_epilogue(struct printer_state_s *state)
         post_done_polls = 0;
         if (delivering || status->page_completed != completed) {
             idle_polls = 0;
-            completed = status->page_completed;
+            if (status->page_completed != completed) {
+                completed = status->page_completed;
+                capt_status_update("finishing", (int)completed, (int)final_page);
+            }
         } else if (++idle_polls >= 150) {
             // No sheet delivery or counter progress for at least 15 seconds.
             // The driver's error handler aborts the known job and verifies ReleaseUnit.
@@ -958,6 +973,7 @@ static void lbp2900_job_epilogue(struct printer_state_s *state)
     end_st = capt_get_xstatus_only();
     capt_log("INFO: CAPT: post-release status Basic=0x%04x Aux=0x%02x Eng=0x%04x\n",
              end_st->status[0], end_st->aux, end_st->xstat_eng);
+    capt_status_update("idle", (int)final_page, (int)final_page);
 }
 
 static void lbp2900_page_setup(struct printer_state_s *state,
