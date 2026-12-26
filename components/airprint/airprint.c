@@ -143,6 +143,30 @@ static atomic_bool s_waiting_for_paper;
 static atomic_bool s_capt_restart_required;
 static pthread_mutex_t s_link_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned s_link_generation;
+static char s_live_stage[20] = "idle";
+static int s_live_page_done;
+static int s_live_page_total;
+
+static void set_live_state_locked(const char *stage, int page_done, int page_total)
+{
+    const char *next = (stage && stage[0]) ? stage : "idle";
+    bool changed = strcmp(s_live_stage, next) != 0 ||
+                   s_live_page_done != page_done ||
+                   s_live_page_total != page_total;
+    if (!changed)
+        return;
+    snprintf(s_live_stage, sizeof(s_live_stage), "%s", next);
+    s_live_page_done = page_done;
+    s_live_page_total = page_total;
+    events_poke();
+}
+
+void airprint_set_live_state(const char *stage, int page_done, int page_total)
+{
+    pthread_mutex_lock(&s_link_lock);
+    set_live_state_locked(stage, page_done, page_total);
+    pthread_mutex_unlock(&s_link_lock);
+}
 
 bool airprint_printer_restart_required(void)
 {
@@ -152,6 +176,7 @@ bool airprint_printer_restart_required(void)
 void airprint_set_restart_required(bool required)
 {
     atomic_store(&s_capt_restart_required, required);
+    events_poke();
 }
 
 void airprint_printer_reconnected(void)
@@ -160,6 +185,7 @@ void airprint_printer_reconnected(void)
     ++s_link_generation;
     atomic_store(&s_capt_restart_required, false);
     atomic_store(&s_waiting_for_paper, false);
+    set_live_state_locked("idle", 0, 0);
     pthread_mutex_unlock(&s_link_lock);
 }
 
@@ -845,10 +871,26 @@ static void get_status(airprint_status_t *st)
         s_cfg->get_status(s_cfg->ctx, st);
     else
         st->connected = true;
+    char live[20];
+    pthread_mutex_lock(&s_link_lock);
+    snprintf(live, sizeof(live), "%s", s_live_stage);
+    pthread_mutex_unlock(&s_link_lock);
     if (st->connected && atomic_load(&s_waiting_for_paper)) {
         if (st->nreasons < (int)(sizeof(st->reasons) / sizeof(st->reasons[0])))
             st->reasons[st->nreasons++] = "media-empty-error";
         snprintf(st->message, sizeof(st->message), "Hết giấy. Nạp thêm giấy rồi bấm nút giấy trên Canon.");
+    } else if (st->connected && strcmp(live, "jam") == 0) {
+        if (st->nreasons < (int)(sizeof(st->reasons) / sizeof(st->reasons[0])))
+            st->reasons[st->nreasons++] = "media-jam-error";
+        snprintf(st->message, sizeof(st->message), "Kẹt giấy. Kiểm tra khay nạp và cửa sau máy in.");
+    } else if (st->connected && strcmp(live, "door_open") == 0) {
+        if (st->nreasons < (int)(sizeof(st->reasons) / sizeof(st->reasons[0])))
+            st->reasons[st->nreasons++] = "cover-open-error";
+        snprintf(st->message, sizeof(st->message), "Nắp máy in đang mở.");
+    } else if (st->connected && strcmp(live, "no_cartridge") == 0) {
+        if (st->nreasons < (int)(sizeof(st->reasons) / sizeof(st->reasons[0])))
+            st->reasons[st->nreasons++] = "marker-supply-empty-error";
+        snprintf(st->message, sizeof(st->message), "Chưa lắp hộp mực hoặc hộp mực lỗi.");
     } else if (st->connected && is_canon_capt(s_cfg->driver) &&
                atomic_load(&s_capt_restart_required)) {
         if (st->nreasons < (int)(sizeof(st->reasons) / sizeof(st->reasons[0])))
@@ -1413,8 +1455,19 @@ static void pipe_restart_required(void *ctx, bool required)
 {
     pipe_t *p = ctx;
     pthread_mutex_lock(&s_link_lock);
-    if (p->link_generation == s_link_generation)
+    if (p->link_generation == s_link_generation) {
         atomic_store(&s_capt_restart_required, required);
+        events_poke();
+    }
+    pthread_mutex_unlock(&s_link_lock);
+}
+
+static void pipe_status_update(void *ctx, const char *stage, int page_done, int page_total)
+{
+    pipe_t *p = ctx;
+    pthread_mutex_lock(&s_link_lock);
+    if (p->link_generation == s_link_generation)
+        set_live_state_locked(stage, page_done, page_total);
     pthread_mutex_unlock(&s_link_lock);
 }
 
@@ -1495,7 +1548,8 @@ static int pipe_page_begin(void *user, const raster_page_t *pg)
         int paper = printer_driver_paper_for_size(d, pg->width, pg->height, pg->dpi);
         p->io = (printer_io_t){.write = pipe_write, .read = pipe_read, .flush = pipe_flush, .sync = pipe_sync,
                                .paper_out = pipe_paper_out, .canceled = pipe_canceled,
-                               .restart_required = pipe_restart_required, .ctx = p};
+                               .restart_required = pipe_restart_required,
+                               .status_update = pipe_status_update, .ctx = p};
         p->dpi = pg->dpi;
         LOGI("job %d: %s %d dpi, %s", p->job->id, d->papers[paper].name, pg->dpi, pg->bytes_pp == 3 ? "color" : "gray");
         p->drv_job = d->job_begin(d, &p->io, dpi, paper);
@@ -1812,6 +1866,17 @@ static int print_document(conn_t *c, job_t *j)
         LOGI("job %d: printer finalization %.3f s", j->id, (now_us() - t_end) / 1e6);
     }
     pipe_paper_out(p, false);
+    pthread_mutex_lock(&s_link_lock);
+    if (p->link_generation == s_link_generation) {
+        bool keep_fault = strcmp(s_live_stage, "jam") == 0 ||
+                          strcmp(s_live_stage, "door_open") == 0 ||
+                          strcmp(s_live_stage, "no_cartridge") == 0 ||
+                          strcmp(s_live_stage, "error") == 0;
+        if (!keep_fault)
+            set_live_state_locked(decoded && link_ok ? "idle" : "error",
+                                  s_live_page_done, s_live_page_total);
+    }
+    pthread_mutex_unlock(&s_link_lock);
     close_printer(j, link_ok);
 
     // A counted URF stream can finish decoding before the HTTP body ends.
@@ -2411,8 +2476,17 @@ int airprint_status_json(void *ctx, char *buf, size_t n)
     pthread_mutex_lock(&s_lock);
     expire_pending();
     int state = printer_state(&st);
-    PUT(",\"connected\":%s,\"state\":\"%s\",\"message\":", st.connected ? "true" : "false",
-        state == 5 ? "stopped" : state == 4 ? "processing" : "idle");
+    char live[20];
+    int live_done, live_total;
+    pthread_mutex_lock(&s_link_lock);
+    snprintf(live, sizeof(live), "%s", s_live_stage);
+    live_done = s_live_page_done;
+    live_total = s_live_page_total;
+    pthread_mutex_unlock(&s_link_lock);
+    PUT(",\"connected\":%s,\"state\":\"%s\",\"engineState\":\"%s\",\"pageDone\":%d,\"pageTotal\":%d,\"message\":",
+        st.connected ? "true" : "false",
+        state == 5 ? "stopped" : state == 4 ? "processing" : "idle",
+        live, live_done, live_total);
     STR(st.message[0] ? st.message : st.connected ? "Ready" : "Printer not connected");
     PUT(",\"reasons\":[");
     for (int i = 0; i < st.nreasons; i++) {
