@@ -1,0 +1,41 @@
+name: Build Canon LBP2900 Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'components/**'
+      - 'src/**'
+      - 'platformio.ini'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio==6.2.0
+
+      - name: Build canon firmware
+        run: |
+          pio run -e canon
+          python tools/package_firmware.py --env canon
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: canon-lbp2900-firmware
+          path: firmware/canon/lbp2900/*
