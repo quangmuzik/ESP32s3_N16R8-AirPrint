@@ -884,14 +884,28 @@ static void lbp2900_job_epilogue(struct printer_state_s *state)
      * info/lbp3000-protocol.md sections 2.7, 2.8 and 3.1.2. */
     capt_get_xstatus_only();
     send_job_start(CAPT_JOBFLAG_END_LIN);
-    unsigned polls = 0, idle_polls = 0, completed = 0;
+    unsigned polls = 0, idle_polls = 0, completed = 0, post_done_polls = 0;
     for (;;) {
         capt_sendrecv(CAPT_GET_INPUT_STATUS, NULL, 0, NULL, 0);
         const struct capt_status_s *status = capt_get_xstatus_only();
-        bool busy = (status->aux & (CAPT_AUX_PAPER_DELIVERY | CAPT_AUX_PRINTER_BUSY)) != 0 ||
-                    FLAG(status, CAPT_FL_CMD_BUSY) || FLAG(status, CAPT_FL_PRINTING);
-        if (status->page_completed >= final_page && !busy) break;
-        if (busy || status->page_completed != completed) {
+        bool delivering = (status->aux & CAPT_AUX_PAPER_DELIVERY) != 0;
+        if (status->page_completed >= final_page) {
+            /* On Canon LBP2900, aux=0x04 (PAPER_DELIVERY) can remain latched
+             * after all pages are already completed until ReleaseUnit runs.
+             * Wait at most 4 s (40 * 100 ms) for aux to clear naturally, then
+             * proceed cleanly to ClearError/DiscardData/GoOffline/ReleaseUnit
+             * instead of hanging for the 120 s deadline. */
+            if (!delivering || ++post_done_polls >= 40) {
+                capt_log("INFO: CAPT: job=%u drain done printed=%u target=%u Basic=0x%04x Aux=0x%02x Eng=0x%04x (waited=%u ms)\n",
+                         job, status->page_completed, final_page,
+                         status->status[0], status->aux, status->xstat_eng, post_done_polls * 100);
+                break;
+            }
+            usleep(100000);
+            continue;
+        }
+        post_done_polls = 0;
+        if (delivering || status->page_completed != completed) {
             idle_polls = 0;
             completed = status->page_completed;
         } else if (++idle_polls >= 150) {
