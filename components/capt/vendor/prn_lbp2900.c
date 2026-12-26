@@ -317,16 +317,23 @@ static void lbp3000_job_prologue(struct printer_state_s *state)
 	capt_get_printer_info(state);
 	//sleep(1);
 	capt_init_status();
-	lbp2900_get_status(state->ops);
+	status = capt_get_xstatus_only();
+	capt_log("INFO: CAPT: pre-job status Basic=0x%04x Aux=0x%02x Cnt=0x%02x Pap=0x%02x Eng=0x%04x\n",
+		status->status[0], status->aux, status->xstat_cnt, status->xstat_pap, status->xstat_eng);
 
-	/* Wait for printer to settle at startup: loop GetExtendedStatus + GetInputStatus
-	 * until NEED_INPUT_STATUS (Bas1 & 0x02) clears (protocol §3.1 startup §9.1) */
-	for (int i = 0; i < 50; i++) {
-		status = lbp2900_get_status(state->ops);
-		if (!FLAG(status, CAPT_FL_NEED_INPUT_STATUS))
+	/* Wait for any previous print cycle (paper delivery / printer busy / motor)
+	 * to finish cleanly before reserving the next job. */
+	for (int i = 0; i < 150; i++) {
+		if (!capt_status_is_engine_busy(status) && !FLAG(status, CAPT_FL_NEED_INPUT_STATUS))
 			break;
-		capt_sendrecv(CAPT_GET_INPUT_STATUS, NULL, 0, NULL, 0);
+		if ((i % 20) == 0) {
+			capt_log("INFO: CAPT: waiting for printer idle (Basic=0x%04x Aux=0x%02x Eng=0x%04x)\n",
+				status->status[0], status->aux, status->xstat_eng);
+		}
+		if (FLAG(status, CAPT_FL_NEED_INPUT_STATUS))
+			capt_sendrecv(CAPT_GET_INPUT_STATUS, NULL, 0, NULL, 0);
 		usleep(200000);
+		status = capt_get_xstatus_only();
 	}
 
 	job = capt_reserve_unit(state);
@@ -563,9 +570,19 @@ static bool lbp2900_page_prologue(struct printer_state_s *state, const struct pa
 		lbp2900_wait_ready(state->ops);
 	}
 
-	while (1) {
-		if (! FLAG(lbp2900_get_status(state->ops), CAPT_FL_CMD_BUSY))
+	for (unsigned busy_polls = 0; ; busy_polls++) {
+		status = lbp2900_get_status(state->ops);
+		if (!FLAG(status, CAPT_FL_CMD_BUSY))
 			break;
+		if (busy_polls > 0 && (busy_polls % 30) == 0) {
+			capt_log("WARNING: CAPT: page_prologue waiting for CMD_BUSY clear (Basic=0x%04x, %u ms)\n",
+				status->status[0], busy_polls * 100);
+		}
+		if (busy_polls >= 300) {
+			capt_log("ERROR: CAPT: page_prologue stuck CMD_BUSY after 30 s (Basic=0x%04x)\n",
+				status->status[0]);
+			capt_fail("CAPT printer busy before page start");
+		}
 		usleep(100000);
 	}
 
@@ -869,9 +886,10 @@ static void lbp2900_job_epilogue(struct printer_state_s *state)
     for (;;) {
         capt_sendrecv(CAPT_GET_INPUT_STATUS, NULL, 0, NULL, 0);
         const struct capt_status_s *status = capt_get_xstatus_only();
-        bool delivering = status->aux & CAPT_AUX_PAPER_DELIVERY;
-        if (status->page_completed >= final_page && !delivering) break;
-        if (delivering || status->page_completed != completed) {
+        bool busy = (status->aux & (CAPT_AUX_PAPER_DELIVERY | CAPT_AUX_PRINTER_BUSY)) != 0 ||
+                    FLAG(status, CAPT_FL_CMD_BUSY) || FLAG(status, CAPT_FL_PRINTING);
+        if (status->page_completed >= final_page && !busy) break;
+        if (busy || status->page_completed != completed) {
             idle_polls = 0;
             completed = status->page_completed;
         } else if (++idle_polls >= 150) {

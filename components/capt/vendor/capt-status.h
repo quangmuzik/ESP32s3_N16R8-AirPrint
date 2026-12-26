@@ -213,6 +213,8 @@ void capt_init_status(void);
 const struct capt_status_s *capt_get_status(void);
 const struct capt_status_s *capt_get_xstatus_only(void);
 const struct capt_status_s *capt_get_xstatus(void);
+bool capt_status_is_engine_busy(const struct capt_status_s *status);
+bool capt_wait_ready_timeout(unsigned max_ms);
 void capt_wait_ready(void);
 void capt_wait_xready(void);
 void capt_wait_xready_only(void);

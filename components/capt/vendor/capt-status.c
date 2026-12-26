@@ -122,14 +122,43 @@ const struct capt_status_s *capt_get_xstatus(void)
 	return &status;
 }
 
+bool capt_status_is_engine_busy(const struct capt_status_s *st)
+{
+	if (!st)
+		return false;
+	return FLAG(st, CAPT_FL_CMD_BUSY) ||
+	       FLAG(st, CAPT_FL_PRINTING) ||
+	       FLAG(st, CAPT_FL_PROCESSING1) ||
+	       ((st->aux & (CAPT_AUX_PRINTER_BUSY | CAPT_AUX_PAPER_DELIVERY)) != 0);
+}
+
+bool capt_wait_ready_timeout(unsigned max_ms)
+{
+	unsigned elapsed = 0;
+	unsigned polls = 0;
+	while (elapsed < max_ms) {
+		const struct capt_status_s *st = capt_get_status();
+		if (!FLAG(st, CAPT_FL_CMD_BUSY))
+			return true;
+		if ((++polls % 30) == 0) {
+			capt_log("WARNING: CAPT: wait_ready still busy (Basic=0x%04x, Aux=0x%02x, %u ms)\n",
+				st->status[0], st->aux, elapsed);
+		}
+		usleep(100000);
+		elapsed += 100;
+	}
+	return false;
+}
+
 void capt_wait_ready(void)
 {
-	/* Fix 7: Poll GetBasicStatus; wait until CMD_BUSY (0x04) clears.
-	 * CAPT_FL_CMD_BUSY = _FL(0,2) = 0x04 = CMD_BUSY per protocol §2.4.
-	 * Before Phase 1 this was CAPT_FL_BUSY which mapped to ERROR_BIT (0x80)
-	 * and was therefore waiting for errors to clear, not command completion. */
-	while (FLAG(capt_get_status(), CAPT_FL_CMD_BUSY))
-		usleep(100000);
+	/* Bounded wait (30 s) so a stuck CMD_BUSY cannot hang the job for 120 s. */
+	if (!capt_wait_ready_timeout(30000)) {
+		capt_log("WARNING: CAPT: wait_ready timed out after 30 s — checking extended status\n");
+		const struct capt_status_s *st = capt_get_xstatus_only();
+		if (FLAG(st, CAPT_FL_CMD_BUSY))
+			capt_fail("CAPT printer remained busy");
+	}
 }
 
 void capt_wait_xready(void)
