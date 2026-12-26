@@ -20,6 +20,7 @@ void capt_deadline(capt_transport_t *t, unsigned timeout_ms);
 void capt_current_deadline(unsigned timeout_ms);
 void capt_paper_out(bool waiting);
 void capt_restart_required(bool required);
+void capt_status_update(const char *stage, int page_done, int page_total);
 _Noreturn void capt_fail(const char *message);
 
 // Portable protocol diagnostics; ESP routes these to the shared log ring.
