@@ -338,12 +338,18 @@ static void lbp3000_job_prologue(struct printer_state_s *state)
 		status = capt_get_xstatus_only();
 	}
 	if (status->aux & (CAPT_AUX_PAPER_DELIVERY | CAPT_AUX_PRINTER_BUSY)) {
-		capt_log("INFO: CAPT: clearing latched Aux=0x%02x before ReserveUnit\n", status->aux);
-		if (!FLAG(status, CAPT_FL_OFFLINE))
-			capt_sendrecv(CAPT_GO_OFFLINE, lbp3000_job_init, ARRAY_SIZE(lbp3000_job_init), NULL, 0);
+		capt_log("INFO: CAPT: clearing latched Aux=0x%02x before ReserveUnit (ABORT reset)\n", status->aux);
+		send_job_start(CAPT_JOBFLAG_ABORT);
 		capt_sendrecv(CAPT_CLEAR_ERROR, NULL, 0, NULL, 0);
 		capt_sendrecv(CAPT_DISCARD_DATA, NULL, 0, NULL, 0);
 		capt_sendrecv(CAPT_CLEAR_MIS_PRINT, NULL, 0, NULL, 0);
+		status = capt_get_xstatus_only();
+		if (!FLAG(status, CAPT_FL_OFFLINE))
+			capt_sendrecv(CAPT_GO_OFFLINE, lbp3000_job_init, ARRAY_SIZE(lbp3000_job_init), NULL, 0);
+		if (job) {
+			capt_release_unit(job);
+			job = 0;
+		}
 		status = capt_get_xstatus_only();
 		capt_log("INFO: CAPT: post-clear status Basic=0x%04x Aux=0x%02x Eng=0x%04x\n",
 			status->status[0], status->aux, status->xstat_eng);
@@ -932,14 +938,26 @@ static void lbp2900_job_epilogue(struct printer_state_s *state)
                      job, status->page_completed, final_page, status->aux);
         usleep(100000);
     }
-    /* Clear full session state (including ClearMisPrint, matching abort_session)
-     * so Canon LBP2900 resets Aux=0x04 -> 0x00 before the next job. */
+    /* Check if Aux=0x04 is still latched after all pages finished.
+     * On Canon LBP2900, END_LIN (flag=3) + ClearMisPrint alone leaves Aux=0x04
+     * latched, which causes the next job to hang at 0xe0a0. Sending
+     * SetJobInfo2(ABORT, flag=4) — exactly like capt_abort_session() — resets
+     * the printer cleanly to Aux=0x00 so the very next job prints immediately. */
+    const struct capt_status_s *end_st = capt_get_xstatus_only();
+    if (end_st->aux & CAPT_AUX_PAPER_DELIVERY) {
+        capt_log("INFO: CAPT: job=%u sending ABORT reset to clear latched Aux=0x%02x\n",
+                 job, end_st->aux);
+        send_job_start(CAPT_JOBFLAG_ABORT);
+    }
     capt_sendrecv(CAPT_CLEAR_ERROR, NULL, 0, NULL, 0);
     capt_sendrecv(CAPT_DISCARD_DATA, NULL, 0, NULL, 0);
     capt_sendrecv(CAPT_CLEAR_MIS_PRINT, NULL, 0, NULL, 0);
     capt_get_xstatus_only();
     capt_sendrecv(CAPT_GO_OFFLINE, jbuf, sizeof(jbuf), NULL, 0);
     if (!capt_release_unit(job)) capt_fail("CAPT job ownership was not released");
+    end_st = capt_get_xstatus_only();
+    capt_log("INFO: CAPT: post-release status Basic=0x%04x Aux=0x%02x Eng=0x%04x\n",
+             end_st->status[0], end_st->aux, end_st->xstat_eng);
 }
 
 static void lbp2900_page_setup(struct printer_state_s *state,
