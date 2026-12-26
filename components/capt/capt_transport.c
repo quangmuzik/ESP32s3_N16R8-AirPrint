@@ -34,6 +34,11 @@ void capt_restart_required(bool required)
     if (current && current->io.restart_required)
         current->io.restart_required(current->io.ctx, required);
 }
+void capt_status_update(const char *stage, int page_done, int page_total)
+{
+    if (current && current->io.status_update)
+        current->io.status_update(current->io.ctx, stage, page_done, page_total);
+}
 _Noreturn void capt_fail(const char *message)
 {
     capt_paper_out(false);
